@@ -191,6 +191,7 @@ detect_type() { # 매직 바이트로만 판단
     255044462d*) echo pdf ;;          # %PDF-
     89504e470d0a1a0a) echo png ;;
     ffd8ff*) echo jpg ;;
+    5250545854310a*) echo txt ;;      # "RPTXT1\n" + UTF-8 텍스트 (AI 비서가 보낸 글)
     *) echo "" ;;
   esac
 }
@@ -211,6 +212,39 @@ if [ -n "$LP_OPTIONS" ]; then
   read -r -a extra <<<"$LP_OPTIONS" || true
   lp_args+=(${extra[@]+"${extra[@]}"})
 fi
+
+# 복호화 → 형식 확인 → 인쇄. 0=인쇄함, 1=거부(기록함), 2=인쇄 실패(다음 주기에 다시)
+print_doc() { # $1=job $2=dir (doc.age 있음)
+  local job="$1" d="$2" kind ok
+  if ! age -d -i "$APP/identity.txt" -o "$d/doc" "$d/doc.age" 2>>"$LOG"; then
+    record "$job" rejected; log "REJECT $job: 복호화 실패"; return 1
+  fi
+  kind="$(detect_type "$d/doc")"
+  if [ -z "$kind" ]; then
+    record "$job" rejected; log "REJECT $job: 지원하지 않는 형식 (PDF/PNG/JPEG/텍스트만)"; return 1
+  fi
+  if [ "$kind" = txt ]; then  # 텍스트는 맥에서 직접 PDF 로 바꿔 인쇄
+    tail -c +8 "$d/doc" >"$d/doc.txt"
+    if ! iconv -f UTF-8 -t UTF-8 "$d/doc.txt" >/dev/null 2>&1 \
+       || ! cupsfilter -i text/plain -m application/pdf "$d/doc.txt" >"$d/doc" 2>/dev/null \
+       || [ "$(detect_type "$d/doc")" != pdf ]; then
+      record "$job" rejected; log "REJECT $job: 텍스트를 PDF 로 바꾸지 못함"; return 1
+    fi
+    kind=pdf
+  fi
+  mv "$d/doc" "$d/doc.$kind"
+  if [ -n "$DRY_RUN_DIR" ]; then
+    cp "$d/doc.$kind" "$DRY_RUN_DIR/$job.$kind" && ok=1 || ok=0
+  elif lp ${lp_args[@]+"${lp_args[@]}"} -t "remote-print" "$d/doc.$kind" >>"$LOG" 2>&1; then
+    ok=1
+  else
+    ok=0
+  fi
+  if [ "$ok" = 1 ]; then
+    record "$job" printed; log "OK 인쇄: $job ($kind)"; return 0
+  fi
+  log "ERROR 인쇄 실패, 다음 주기에 다시 시도: $job"; return 2
+}
 
 git --git-dir="$MIRROR" ls-tree --name-only "$REF" queue/ 2>/dev/null | while read -r path; do
   job="${path#queue/}"
@@ -233,28 +267,71 @@ git --git-dir="$MIRROR" ls-tree --name-only "$REF" queue/ 2>/dev/null | while re
   if ! reason="$(verify_job "$job" "$d")"; then
     record "$job" rejected; log "REJECT $job: $reason"; rm -rf "$d"; continue
   fi
-  if ! age -d -i "$APP/identity.txt" -o "$d/doc" "$d/doc.age" 2>>"$LOG"; then
-    record "$job" rejected; log "REJECT $job: 복호화 실패"; rm -rf "$d"; continue
-  fi
-  kind="$(detect_type "$d/doc")"
-  if [ -z "$kind" ]; then
-    record "$job" rejected; log "REJECT $job: 지원하지 않는 형식 (PDF/PNG/JPEG 만)"; rm -rf "$d"; continue
-  fi
-  mv "$d/doc" "$d/doc.$kind"
-
-  if [ -n "$DRY_RUN_DIR" ]; then
-    cp "$d/doc.$kind" "$DRY_RUN_DIR/$job.$kind" && ok=1 || ok=0
-  elif lp ${lp_args[@]+"${lp_args[@]}"} -t "remote-print" "$d/doc.$kind" >>"$LOG" 2>&1; then
-    ok=1
-  else
-    ok=0
-  fi
-  if [ "$ok" = 1 ]; then
-    record "$job" printed; log "OK 인쇄: $job ($kind)"
-  else
-    log "ERROR 인쇄 실패, 다음 주기에 다시 시도: $job"
-  fi
+  print_doc "$job" "$d" || true
   rm -rf "$d"
 done
+
+# ---------------------------------------------------------------------------
+# 5) AI 비서 자동 인쇄 (./install.sh --muse)
+#    muse.txt                 AI 비서 서버의 비밀 주소 (https://.../p/<비밀값>)
+#    muse-allow/meta.json     {"v":1,"job":"muse-allow","created","sha256":<muse.txt 해시>,...}
+#    muse-allow/assert.json   휴대폰 Face ID 서명 (처음 켤 때 한 번)
+#    서명이 지금의 muse.txt 를 가리킬 때만, 맥북이 그 서버에서 요청을 직접 가져와 인쇄합니다.
+#    휴대폰에서 끄면(muse-allow 삭제) 바로 멈춥니다. 주소를 바꾸면 다시 켜야 합니다.
+# ---------------------------------------------------------------------------
+ALLOW_STATE="$APP/state/muse_allow"
+muse_poll() {
+  local d="$WORK/muse-allow" base sha reason since i job m doc_sha size
+  mkdir -p "$d"
+  if ! blob muse.txt >"$d/doc.age" || ! blob muse-allow/meta.json >"$d/meta.json" \
+     || ! blob muse-allow/assert.json >"$d/assert.json"; then
+    [ -f "$ALLOW_STATE" ] && { rm -f "$ALLOW_STATE"; log "OK AI 자동 인쇄를 껐습니다"; }
+    return 0
+  fi
+  if [ "$(json_get "$d/meta.json" sha256)" != "$(sha256_hex "$d/doc.age")" ]; then  # 서버 주소가 바뀜
+    [ -f "$ALLOW_STATE" ] && { rm -f "$ALLOW_STATE"; log "WARN AI 비서 서버 주소가 바뀌어 자동 인쇄를 멈췄습니다. 휴대폰에서 다시 켜세요."; }
+    return 0
+  fi
+  sha="$(sha256_hex "$d/meta.json")"
+  if [ "$(cat "$ALLOW_STATE" 2>/dev/null)" != "$sha" ]; then
+    if ! reason="$(verify_job muse-allow "$d")"; then
+      rm -f "$ALLOW_STATE"; log "REJECT AI 자동 인쇄 승인: $reason"; return 0
+    fi
+    echo "$sha" >"$ALLOW_STATE"; log "OK AI 자동 인쇄를 켰습니다 (휴대폰 Face ID 승인)"
+  fi
+  since=$(( $(json_get "$d/meta.json" created) - 600000 ))  # 켜기 10분 전 요청까지 (보내 놓고 켜는 경우)
+  base="$(tr -d '\r\n' <"$d/doc.age")"
+  case "$base" in
+    https://*/p/*) ;;
+    http://127.0.0.1:*/p/*) [ -n "$DRY_RUN_DIR" ] || return 0 ;;   # 자체 검사용
+    *) log "WARN muse.txt 형식"; return 0 ;;
+  esac
+
+  curl -fsS --max-time 20 "$base/list" -o "$WORK/muse-list.json" 2>>"$LOG" || { log "WARN AI 비서 서버에 연결하지 못함"; return 0; }
+  for i in $(seq 0 49); do
+    job="$(plutil -extract "$i.job" raw -o - "$WORK/muse-list.json" 2>/dev/null)" || break
+    valid_id "$job" || continue
+    grep -q "^$job " "$LEDGER" && continue
+    if [ "$(printed_last_hour)" -ge "$MAX_PER_HOUR" ]; then
+      log "WARN 시간당 인쇄 한도(${MAX_PER_HOUR}건)에 도달했습니다. 다음 주기에 이어서 합니다."; break
+    fi
+    m="$WORK/m-$job"; mkdir -p "$m"
+    plutil -extract "$i.meta" raw -o - "$WORK/muse-list.json" >"$m/meta.json" 2>/dev/null || continue
+    [ "$(json_get "$m/meta.json" job)" = "$job" ] || continue
+    case "$(json_get "$m/meta.json" created)" in ''|*[!0-9]*) continue ;; esac
+    [ "$(json_get "$m/meta.json" created)" -ge "$since" ] || continue   # 그보다 오래된 요청은 인쇄하지 않음
+    doc_sha="$(json_get "$m/meta.json" sha256)"
+    curl -fsS --max-time 60 --max-filesize "$MAX_BYTES" "$base/doc/$job" -o "$m/doc.age" 2>>"$LOG" || continue
+    size="$(wc -c <"$m/doc.age" | tr -d ' ')"
+    if [ "$size" -gt "$MAX_BYTES" ] || [ "$(sha256_hex "$m/doc.age")" != "$doc_sha" ]; then
+      record "$job" rejected; log "REJECT $job: AI 요청 문서 확인 실패"
+    else
+      print_doc "$job" "$m" && log "  ↳ AI 비서 요청: $(json_get "$m/meta.json" title)" || true
+    fi
+    grep -q "^$job " "$LEDGER" && curl -fsS --max-time 20 -X DELETE "$base/job/$job" >/dev/null 2>&1 || true
+    rm -rf "$m"
+  done
+}
+muse_poll
 
 exit 0

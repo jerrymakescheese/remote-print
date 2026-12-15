@@ -1,3 +1,4 @@
-# 테스트·빌드 임시 파일
 node_modules/
 .DS_Store
+.wrangler/
+.dev.vars

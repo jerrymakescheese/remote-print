@@ -58,10 +58,10 @@ echo "ok  페어링 (잘못된 HMAC 거부, 올바른 HMAC 등록, 코드 1회�
 # 작업 만들기. 옵션: dev= flags= origin= created= tamper=
 make_job() { # $1=job $2=평문파일, 이후 key=value
   local job="$1" plain="$2"; shift 2
-  local dev="$T/phone" flags="05" origin="$ORIGIN" created="$(date +%s)000" tamper=""
+  local dev="$T/phone" flags="05" origin="$ORIGIN" created="$(date +%s)000" tamper="" raw=""
   local kv; for kv in "$@"; do eval "${kv%%=*}=\"\${kv#*=}\""; done
   local d="$SRC/queue/$job" w="$T/w-$job"; mkdir -p "$d" "$w"
-  age -r "$RECIPIENT" -o "$d/doc.age" "$plain"
+  if [ -n "$raw" ]; then cp "$plain" "$d/doc.age"; else age -r "$RECIPIENT" -o "$d/doc.age" "$plain"; fi
   local sha; sha="$(shasum -a 256 "$d/doc.age" | awk '{print $1}')"
   printf '{"v":1,"job":"%s","created":%s,"sha256":"%s","size":%s}' "$job" "$created" "$sha" "$(wc -c <"$d/doc.age" | tr -d ' ')" >"$d/meta.json"
   local chal; chal="$(openssl dgst -sha256 -binary "$d/meta.json" | b64url)"
@@ -82,6 +82,8 @@ make_job() { # $1=job $2=평문파일, 이후 key=value
 printf '%%PDF-1.4\n%% test\n' >"$T/ok.pdf"
 printf '%%PDF-1.4\n%% evil\n' >"$T/evil.pdf"
 printf 'just text\n' >"$T/plain.txt"
+printf 'RPTXT1\n장보기: 우유\n' >"$T/ok.rptxt"
+printf 'RPTXT1\n\xff\xfe bad\n' >"$T/bad.rptxt"
 printf '\x89PNG\r\n\x1a\nxxxx' >"$T/ok.png"
 
 make_job good-pdf "$T/ok.pdf"
@@ -93,6 +95,8 @@ make_job bad-old "$T/ok.pdf" created="$(( $(date +%s) - 8*86400 ))000"
 make_job bad-doc "$T/ok.pdf" tamper=doc
 make_job bad-docmeta "$T/ok.pdf" tamper=docmeta
 make_job bad-type "$T/plain.txt"
+make_job good-txt "$T/ok.rptxt"
+make_job bad-txt "$T/bad.rptxt"
 # 업로드 중(assert.json 없음) → 이번 주기엔 건드리지 않음
 mkdir -p "$SRC/queue/partial"; cp "$SRC/queue/good-pdf/meta.json" "$SRC/queue/partial/"
 push "jobs"; run
@@ -112,6 +116,8 @@ expect bad-old rejected "너무 오래된 요청"
 expect bad-doc rejected "문서 해시 불일치"
 expect bad-docmeta rejected "challenge 불일치"
 expect bad-type rejected "지원하지 않는 형식"
+expect good-txt printed
+expect bad-txt rejected "텍스트를 PDF"
 expect partial none
 cmp -s "$OUT/good-pdf.pdf" "$T/ok.pdf" || { echo "FAIL: 복호화 결과가 원본과 다름"; exit 1; }
 echo "ok  복호화 결과 = 원본"
@@ -126,5 +132,88 @@ printf 'MAX_PER_HOUR=2\n' >>"$APP/config"
 make_job over-limit "$T/ok.pdf"; push "limit"; run
 expect over-limit none
 grep -q "시간당 인쇄 한도" "$APP/logs/worker.log" && echo "ok  시간당 한도"
+
+# ---------------------------------------------------------------------------
+# AI 비서 자동 인쇄: 휴대폰이 한 번 켜면 맥북이 서버에서 직접 가져와 인쇄
+# ---------------------------------------------------------------------------
+printf 'MAX_PER_HOUR=100\n' >>"$APP/config"
+SRV="$T/srv"; mkdir -p "$SRV"; PORT=$(( 20000 + RANDOM % 20000 ))
+cat >"$T/srv.py" <<'PY'
+import http.server, json, os, sys
+D, S = sys.argv[1], sys.argv[3]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def route(self):
+        p = self.path.split("/")  # ['', 'p', S, what, job]
+        return (p[3:] if len(p) > 3 and p[1] == "p" and p[2] == S else None)
+    def do_GET(self):
+        r = self.route()
+        if r == ["list"]:
+            out = [{"job": f[:-5], "meta": open(os.path.join(D, f)).read()} for f in sorted(os.listdir(D)) if f.endswith(".meta")]
+            b = json.dumps(out).encode(); self.send_response(200); self.end_headers(); self.wfile.write(b)
+        elif r and r[0] == "doc" and os.path.exists(os.path.join(D, r[1] + ".age")):
+            b = open(os.path.join(D, r[1] + ".age"), "rb").read(); self.send_response(200); self.end_headers(); self.wfile.write(b)
+        else: self.send_response(404); self.end_headers()
+    def do_DELETE(self):
+        r = self.route()
+        if r and r[0] == "job":
+            for e in (".meta", ".age"):
+                try: os.remove(os.path.join(D, r[1] + e))
+                except FileNotFoundError: pass
+        self.send_response(204); self.end_headers()
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[2])), H).serve_forever()
+PY
+MS="musesecret123"
+python3 -I "$T/srv.py" "$SRV" "$PORT" "$MS" & SRV_PID=$!
+trap 'kill $SRV_PID 2>/dev/null; rm -rf "$T"' EXIT
+sleep 1
+
+ai_job() { # $1=job $2=평문 $3=created(ms) [$4=doc: 해시를 맞춘 뒤 문서만 바꿔치기]
+  age -r "$RECIPIENT" -o "$SRV/$1.age" "$2"
+  local sha; sha="$(shasum -a 256 "$SRV/$1.age" | awk '{print $1}')"
+  [ "${4:-}" = doc ] && age -r "$RECIPIENT" -o "$SRV/$1.age" "$T/evil.pdf"
+  printf '{"v":1,"job":"%s","created":%s,"sha256":"%s","size":1,"src":"Muse","title":"t"}' "$1" "$3" "$sha" >"$SRV/$1.meta"
+}
+allow() { # 휴대폰이 Face ID 로 "자동 인쇄 켜기" 서명. $@ = make_job 옵션 (dev= 등)
+  rm -rf "$SRC/muse-allow"
+  make_job muse-allow "$SRC/muse.txt" raw=1 "$@"
+  mv "$SRC/queue/muse-allow" "$SRC/muse-allow"
+}
+printf 'http://127.0.0.1:%s/p/%s\n' "$PORT" "$MS" >"$SRC/muse.txt"
+ai_job ai-before "$T/ok.rptxt" "$(( $(date +%s) - 1200 ))000"   # 켜기 20분 전
+ai_job ai-justbefore "$T/ok.rptxt" "$(( $(date +%s) - 120 ))000"  # 켜기 2분 전
+push "muse.txt"; run
+expect ai-before none
+[ ! -f "$APP/state/muse_allow" ] || { echo "FAIL: 켜기 전 상태"; exit 1; }; echo "ok  켜기 전: AI 요청 인쇄 안 함"
+
+allow dev="$T/stranger"; push "allow by stranger"; run
+expect ai-before none
+grep -q "REJECT AI 자동 인쇄 승인: 등록되지 않은 기기" "$APP/logs/worker.log" || { echo "FAIL: 모르는 기기 승인"; exit 1; }; echo "ok  모르는 기기의 켜기 승인 거부"
+
+allow; push "allow"
+ai_job ai-good "$T/ok.rptxt" "$(( $(date +%s) + 5 ))000"
+ai_job ai-bad "$T/ok.pdf" "$(( $(date +%s) + 5 ))000" doc
+run
+grep -q "OK AI 자동 인쇄를 켰습니다" "$APP/logs/worker.log" || { echo "FAIL: 켜기"; cat "$APP/logs/worker.log"; exit 1; }
+expect ai-good printed
+expect ai-justbefore printed
+expect ai-bad rejected "AI 요청 문서 확인 실패"
+expect ai-before none
+[ ! -e "$SRV/ai-good.meta" ] && [ ! -e "$SRV/ai-bad.meta" ] && [ -e "$SRV/ai-before.meta" ] || { echo "FAIL: 서버 정리"; exit 1; }
+echo "ok  켠 뒤: 승인 없이 바로 인쇄, 바꿔친 문서 거부, 켜기 10분 전 요청까지만 인쇄, 처리한 요청은 서버에서 삭제"
+
+printf 'http://127.0.0.1:%s/p/%s\n' "$PORT" "othersecret" >"$SRC/muse.txt"; push "address changed"
+ai_job ai-newaddr "$T/ok.rptxt" "$(( $(date +%s) + 5 ))000"; run
+expect ai-newaddr none
+grep -q "주소가 바뀌어 자동 인쇄를 멈췄습니다" "$APP/logs/worker.log" || { echo "FAIL: 주소 변경"; exit 1; }
+echo "ok  서버 주소가 바뀌면 멈추고 다시 켜야 함"
+
+printf 'http://127.0.0.1:%s/p/%s\n' "$PORT" "$MS" >"$SRC/muse.txt"; allow; push "allow again"
+rm -f "$SRV"/*; run; [ -f "$APP/state/muse_allow" ] || { echo "FAIL: 다시 켜기"; exit 1; }
+rm -rf "$SRC/muse-allow"; push "off"
+ai_job ai-off "$T/ok.rptxt" "$(( $(date +%s) + 5 ))000"; run
+expect ai-off none
+grep -q "OK AI 자동 인쇄를 껐습니다" "$APP/logs/worker.log" || { echo "FAIL: 끄기"; exit 1; }
+echo "ok  끄면 바로 멈춤"
 
 echo "ALL PASS"
