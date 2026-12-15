@@ -128,7 +128,7 @@ files=(
 shopt -u nocaseglob
 
 queue=()
-for f in "${files[@]}"; do
+for f in ${files[@]+"${files[@]}"}; do
   [ -f "$f" ] || continue
   base="$(basename -- "$f")"
   case "$base" in
@@ -186,7 +186,7 @@ unique_destination() {
 
 for f in "${queue[@]}"; do
   base="$(basename -- "$f")"
-  if lp "${lp_args[@]}" "$f" >>"$LOG_FILE" 2>&1; then
+  if lp ${lp_args[@]+"${lp_args[@]}"} "$f" >>"$LOG_FILE" 2>&1; then
     dest="$(unique_destination "$f")"
     if mv -n -- "$f" "$dest" 2>>"$LOG_FILE"; then
       printed_count=$((printed_count + 1))
