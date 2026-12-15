@@ -46,25 +46,30 @@ function readSetupFromHash() {
   try {
     const s = JSON.parse(new TextDecoder().decode(fromB64url(m[1])));
     if (s.v !== 1 || !/^[\w.-]+\/[\w.-]+$/.test(s.repo) || !/^[0-9a-f]{64}$/.test(s.rh) || !s.pair || !s.secret) throw new Error();
-    // A new QR always starts a new pairing. Keep the token only for the same repo.
-    st = { repo: s.repo, rh: s.rh, pair: s.pair, secret: s.secret, token: st.repo === s.repo ? st.token : undefined };
+    const same = st.repo === s.repo && st.rh === s.rh;
+    // Opening the link again on a phone that is already connected changes nothing.
+    if (same && st.credId) { status("이미 연결된 휴대폰입니다. 다음부터는 이 페이지를 바로 여세요.", "good"); return; }
+    st = same ? { ...st, pair: s.pair, secret: s.secret } : { repo: s.repo, rh: s.rh, pair: s.pair, secret: s.secret };
     save(st);
   } catch { status("QR 코드 내용을 읽지 못했습니다. 맥북에서 새 QR 을 만들어 주세요.", "bad"); }
 }
 
 // ---------- 1) token check + fetch the Mac public key ----------
+async function loadRecipient() {
+  const f = await gh("contents/recipient.txt");
+  const recipient = new TextDecoder().decode(Uint8Array.from(atob(f.content.replace(/\n/g, "")), (c) => c.charCodeAt(0))).trim();
+  // The key from the repo must match the hash in the QR shown on the Mac (protects against a swapped key).
+  if (hex(await sha256(enc.encode(recipient))) !== st.rh) throw new Error("맥북 공개키가 QR 과 다릅니다. 우편함이 바뀌었을 수 있습니다.");
+  st.recipient = recipient; save(st);
+}
 async function saveToken() {
   const token = $("token").value.trim();
   if (!token) return;
   st.token = token;
   status("확인 중…");
   try {
-    const f = await gh("contents/recipient.txt");
-    const recipient = new TextDecoder().decode(Uint8Array.from(atob(f.content.replace(/\n/g, "")), (c) => c.charCodeAt(0))).trim();
-    // The key from the repo must match the hash in the QR shown on the Mac (protects against a swapped key).
-    if (hex(await sha256(enc.encode(recipient))) !== st.rh) throw new Error("맥북 공개키가 QR 과 다릅니다. 우편함이 바뀌었을 수 있습니다.");
-    st.recipient = recipient;
-    save(st); $("token").value = "";
+    await loadRecipient();
+    $("token").value = "";
     status("토큰 확인 완료", "good"); render();
   } catch (e) {
     delete st.token; save(st);
@@ -126,9 +131,11 @@ async function send() {
     const a = await navigator.credentials.get({ publicKey: {
       challenge: await sha256(meta),  // the signature covers meta.json, and meta.json covers the document hash
       rpId: location.hostname,
-      allowCredentials: [{ type: "public-key", id: fromB64url(st.credId) }],
+      // If this browser forgot which passkey it registered, let the phone offer its saved passkey.
+      allowCredentials: st.credId ? [{ type: "public-key", id: fromB64url(st.credId) }] : [],
       userVerification: "required", timeout: 60000,
     }});
+    st.credId = b64url(a.rawId); save(st);
     const assert = enc.encode(JSON.stringify({
       credId: b64url(a.rawId), authData: b64url(a.response.authenticatorData),
       clientData: b64url(a.response.clientDataJSON), sig: b64url(a.response.signature),
@@ -148,7 +155,7 @@ async function send() {
 
 // ---------- screens ----------
 function render() {
-  const step = !st.repo ? "setup" : !st.token || !st.recipient ? "token" : !st.credId ? "device" : "send";
+  const step = !st.repo ? "setup" : !st.token || !st.recipient ? "token" : st.secret && !st.credId ? "device" : "send";
   for (const s of ["setup", "token", "device", "send"]) $(`s-${s}`).hidden = s !== step;
   $("reset").hidden = !st.repo;
   if (step === "token") {
@@ -158,10 +165,6 @@ function render() {
                                     target_name: owner, expires_in: "none", contents: "write" });
     $("tokenLink").href = `https://github.com/settings/personal-access-tokens/new?${q}`;
   }
-  if (step === "device" && st.secret === undefined) {
-    status("페어링 정보가 없습니다. 맥북에서 ./install.sh --pair 로 새 QR 을 만들어 찍어 주세요.", "bad");
-    $("register").disabled = true;
-  }
 }
 
 $("saveToken").onclick = saveToken;
@@ -170,6 +173,15 @@ $("send").onclick = send;
 $("file").onchange = () => { const f = $("file").files[0]; $("fileName").textContent = f ? f.name : "PDF 나 사진을 고르세요"; $("send").disabled = !f; };
 $("reset").onclick = () => { if (confirm("이 휴대폰의 remote-print 설정을 지울까요?")) { localStorage.removeItem(KEY); st = {}; status(""); render(); } };
 
-readSetupFromHash();
-if (!window.PublicKeyCredential) status("이 브라우저는 패스키를 지원하지 않습니다. iOS Safari 16 이상 또는 최신 Chrome 을 써 주세요.", "bad");
-render();
+async function init() {
+  readSetupFromHash();
+  if (!window.PublicKeyCredential) status("이 브라우저는 패스키를 지원하지 않습니다. iOS Safari 16 이상 또는 최신 Chrome 을 써 주세요.", "bad");
+  if (st.token && !st.recipient) await loadRecipient().catch(() => {});
+  // A setup link that was already used (its devices/<pair>.json exists): this phone is registered, skip pairing.
+  if (st.token && st.pair) {
+    const used = await gh(`contents/devices/${st.pair}.json`).then(() => true, () => false);
+    if (used) { delete st.pair; delete st.secret; save(st); }
+  }
+  render();
+}
+init();
