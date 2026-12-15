@@ -1,30 +1,28 @@
-#!/usr/bin/env bash
+#!/bin/bash
 #
-# remote-print 제거 스크립트 (macOS 전용)
+# remote-print 제거 (macOS)
 #
-# launchd 에이전트를 내리고 plist 파일을 삭제합니다.
-# config.env, queue/, printed/, logs/ 는 남겨 둡니다 (필요하면 직접 지우세요).
+#   ./uninstall.sh          백그라운드 작업을 멈추고 등록을 지웁니다. 키와 설정은 남깁니다.
+#   ./uninstall.sh --purge  맥북의 키·설정·기록까지 모두 지웁니다.
+#
+# GitHub 의 우편함/페이지 레포와 배포 키는 지우지 않습니다. 필요하면 GitHub 에서 직접 지우세요.
 #
 set -uo pipefail
 
-PLIST_LABEL="com.remote-print.worker"
-PLIST_PATH="$HOME/Library/LaunchAgents/$PLIST_LABEL.plist"
+LABEL="com.remote-print.worker"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+APP="$HOME/Library/Application Support/remote-print"
 
-if [ "$(uname -s)" != "Darwin" ]; then
-  echo "이 스크립트는 macOS 전용입니다. (현재: $(uname -s))" >&2
-  exit 1
-fi
+[ "$(uname -s)" = "Darwin" ] || { echo "macOS 전용입니다." >&2; exit 1; }
 
-if [ -f "$PLIST_PATH" ]; then
-  launchctl bootout "gui/$(id -u)/$PLIST_LABEL" 2>/dev/null || \
-    launchctl unload "$PLIST_PATH" 2>/dev/null || true
-  rm -f "$PLIST_PATH"
-  echo "launchd 에이전트를 제거했습니다: $PLIST_PATH"
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+rm -f "$PLIST"
+echo "백그라운드 작업을 멈추고 지웠습니다: $PLIST"
+
+if [ "${1:-}" = "--purge" ]; then
+  rm -rf "$APP"
+  echo "맥북의 키·설정·기록을 지웠습니다: $APP"
+  echo "GitHub 우편함 레포의 Settings → Deploy keys 에서 'remote-print mac' 키도 지우세요."
 else
-  echo "등록된 launchd 에이전트가 없습니다: $PLIST_PATH"
+  echo "키와 설정은 남겨 두었습니다: $APP  (모두 지우려면 ./uninstall.sh --purge)"
 fi
-
-# 혹시 남아 있는 실행 중 작업 정리
-launchctl remove "$PLIST_LABEL" 2>/dev/null || true
-
-echo "제거 완료. config.env, queue/, printed/, logs/ 는 그대로 두었습니다."

@@ -1,9 +1,3 @@
-# 로컬 설정 (프린터 이름, 자동 푸시 여부)
-config.env
-
-# 실행 로그
-logs/*.log
-logs/.print-worker.lock/
-
-# macOS
+# 테스트·빌드 임시 파일
+node_modules/
 .DS_Store
