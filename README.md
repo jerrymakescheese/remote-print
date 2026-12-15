@@ -68,33 +68,22 @@ iPhone 사진(HEIC)은 휴대폰에서 JPEG 로 바꿔 보냅니다. 20MB 까지
 
 ## AI 비서 연결 (Meta Muse 등, 선택)
 
-```bash
-./install.sh --muse
-```
+서버도, 다른 계정도 필요 없습니다. AI 비서가 **GitHub 커넥터**로 우편함의 `ai/` 폴더에 파일을 올리면 맥북이 1분 안에 인쇄합니다.
 
-Cloudflare Workers 무료 요금제에 작은 MCP 서버(`muse/`)를 배포합니다. Cloudflare 무료 계정만 있으면 됩니다.
+1. `./install.sh` 에서 "AI 비서 자동 인쇄" 질문에 `Y` (이미 설치했다면 다시 실행해서 `Y`).
+2. AI 비서 앱에서 GitHub 커넥터를 연결합니다. 레포 접근은 `print-mailbox` 하나만 허용하는 것을 권합니다.
+3. 설치가 끝날 때 나오는 문장을 AI 비서에게 그대로 보냅니다. 연결과 테스트 인쇄가 한 번에 됩니다.
 
-1. 설치가 끝나면 **주소 하나**(`https://remote-print-muse.<계정>.workers.dev/mcp/<비밀값>`)가 나옵니다.
-   API 키를 따로 묻는 커넥터면 서버 주소는 `https://remote-print-muse.<계정>.workers.dev/mcp`, API 키는 비밀값입니다.
-2. Muse 의 설정 → Connectors → 사용자 지정 커넥터에 넣습니다.
-3. 휴대폰 페이지의 **AI 비서 자동 인쇄**를 Face ID 로 **한 번** 켭니다.
-4. 그다음부터 Muse 에게 "이거 인쇄해줘" 라고 하면 맥북이 1분 안에 가져가 바로 인쇄합니다.
+   > 앞으로 내가 "인쇄해줘"라고 하면, 인쇄할 내용을 GitHub 레포 `<내 아이디>/print-mailbox` 의 ai 폴더에 새 파일(이름: 날짜-제목.txt, 평문 UTF-8)로 올려줘. 지금 테스트로 "remote-print 연결 성공"이라는 내용의 파일을 하나 올려줘.
 
-도구는 두 개입니다. `print_text`(글), `print_url`(공개 https 주소의 PDF·PNG·JPEG).
+- 글(`.txt`, `.md` 등 UTF-8 텍스트)은 맥북이 PDF 로 바꿔 인쇄합니다. PDF·PNG·JPEG 파일도 됩니다.
+- 같은 내용은 한 번만 인쇄합니다. 켜기 전부터 있던 파일은 인쇄하지 않습니다.
+- 시간당 인쇄 한도(`MAX_PER_HOUR`)가 그대로 적용됩니다.
 
-어떻게 동작하나:
+알아 둘 점:
 
-- 서버는 맥북 공개키로 암호화한 요청을 7일 동안 들고 있을 뿐입니다. 인쇄도, GitHub 쓰기도 못 합니다.
-- 맥북은 1분마다 서버에서 요청을 직접 가져와 인쇄하고, 처리한 요청은 서버에서 지웁니다.
-- 단 **휴대폰이 Face ID 로 서명한 "켜기"**(`muse-allow/`)가 지금 서버 주소(`muse.txt`)를 가리킬 때만 그렇게 합니다. 서명은 맥북이 직접 검증합니다.
-- 켜기 10분 전보다 오래된 요청은 인쇄하지 않습니다. 휴대폰에서 끄면 바로 멈춥니다(끌 때는 Face ID 가 필요 없습니다).
-
-주의:
-
-- **켜 두는 동안에는 주소(API 키)를 아는 쪽은 누구든 인쇄할 수 있습니다.** 맥북의 시간당 인쇄 한도와 형식 제한(PDF·PNG·JPEG·텍스트)은 그대로 적용됩니다.
-- 주소가 샜다면 `rm ~/Library/Application\ Support/remote-print/muse_secret && ./install.sh --muse` 로 새 주소를 만드세요. 주소가 바뀌면 자동 인쇄가 멈추고, 휴대폰에서 다시 켜야 합니다.
-- AI 에게 맡긴 문서는 AI 회사 서버와 Cloudflare 를 거칩니다. 민감한 서류는 휴대폰 페이지로 직접 보내세요.
-- 서버를 없애려면 `cd ~/Library/Application\ Support/remote-print/muse && npx wrangler delete`. Cloudflare 계정이 여러 개면 첫 번째에 배포합니다. 다른 계정은 `MUSE_ACCOUNT=<계정 ID> ./install.sh --muse`.
+- `ai/` 파일은 **암호화되지 않은 채** 비공개 우편함에 남습니다(AI 비서는 맥북 키로 암호화할 수 없습니다). git 기록에도 남으니 민감한 서류는 휴대폰 페이지로 보내세요. 그쪽은 암호화됩니다.
+- 켜 두는 동안에는 우편함에 쓸 수 있는 쪽(본인 계정, 휴대폰 토큰, AI 비서의 GitHub 커넥터)이면 서명 없이 인쇄할 수 있습니다. 끄려면 `./install.sh` 를 다시 실행해 `n`.
 
 ## 보안 모델
 

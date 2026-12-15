@@ -35,9 +35,8 @@ async function gh(path, opts = {}) {
   if (!r.ok) throw new Error(`GitHub ${r.status}: ${(await r.text()).slice(0, 200)}`);
   return r.json();
 }
-const putFile = (path, bytes, message, sha) =>
-  gh(`contents/${path}`, { method: "PUT", body: JSON.stringify({ message, content: b64(bytes), ...(sha && { sha }) }) });
-const shaOf = (path) => gh(`contents/${path}`).then((f) => f.sha, () => undefined);
+const putFile = (path, bytes, message) =>
+  gh(`contents/${path}`, { method: "PUT", body: JSON.stringify({ message, content: b64(bytes) }) });
 
 // ---------- 0) setup from QR (#s=...) ----------
 function readSetupFromHash() {
@@ -101,7 +100,7 @@ async function register() {
   } catch (e) { status(`등록하지 못했습니다: ${e.message}`, "bad"); }
 }
 
-// ---------- signing (used by send and by approving AI requests) ----------
+// ---------- signing ----------
 async function signMeta(meta) {
   status("Face ID 로 서명해 주세요…");
   const a = await navigator.credentials.get({ publicKey: {
@@ -116,46 +115,6 @@ async function signMeta(meta) {
     credId: b64url(a.rawId), authData: b64url(a.response.authenticatorData),
     clientData: b64url(a.response.clientDataJSON), sig: b64url(a.response.signature),
   }));
-}
-
-// ---------- 4) AI assistant auto-print (./install.sh --muse) ----------
-// muse.txt (private mailbox) holds the assistant server's secret address. Turning auto-print on signs
-// {sha256: hash of muse.txt} once with Face ID into muse-allow/. From then on the Mac pulls requests from
-// that server and prints them without asking. Turning it off deletes muse-allow/ (no Face ID needed).
-async function loadMuse() {
-  const box = $("s-pending");
-  let museRaw;
-  try { museRaw = Uint8Array.from(atob((await gh("contents/muse.txt")).content.replace(/\n/g, "")), (c) => c.charCodeAt(0)); }
-  catch { box.hidden = true; return; }
-  const want = hex(await sha256(museRaw));
-  let on = false;
-  try { on = JSON.parse(fileText(await gh("contents/muse-allow/meta.json"))).sha256 === want; } catch {}
-  $("museState").textContent = on ? "켜짐 — AI 비서가 보낸 문서를 맥북이 바로 인쇄합니다." : "꺼짐 — AI 비서 요청은 인쇄되지 않습니다.";
-  const btn = $("museToggle");
-  btn.textContent = on ? "자동 인쇄 끄기" : "Face ID 로 자동 인쇄 켜기";
-  btn.className = on ? "btn ghost" : "";
-  btn.onclick = async () => {
-    btn.disabled = true;
-    try {
-      if (on) {
-        for (const f of ["assert.json", "meta.json"]) {
-          const sha = await shaOf(`muse-allow/${f}`);
-          if (sha) await gh(`contents/muse-allow/${f}`, { method: "DELETE", body: JSON.stringify({ message: "AI 자동 인쇄 끄기", sha }) });
-        }
-        status("껐습니다. 1분 안에 맥북이 멈춥니다.", "good");
-      } else {
-        const meta = enc.encode(JSON.stringify({ v: 1, job: "muse-allow", created: Date.now(), sha256: want, size: museRaw.length, src: "allow" }));
-        const assert = await signMeta(meta);
-        status("켜는 중…");
-        await putFile("muse-allow/assert.json", assert, "AI 자동 인쇄 켜기", await shaOf("muse-allow/assert.json"));
-        await putFile("muse-allow/meta.json", meta, "AI 자동 인쇄 켜기", await shaOf("muse-allow/meta.json"));
-        status("켰습니다. 1분 안에 맥북이 AI 비서 요청을 인쇄하기 시작합니다.", "good");
-      }
-      await loadMuse();
-    } catch (e) { status(`바꾸지 못했습니다: ${e.message}`, "bad"); }
-    finally { btn.disabled = false; }
-  };
-  box.hidden = false;
 }
 
 // ---------- 3) send ----------
@@ -203,7 +162,6 @@ async function send() {
 function render() {
   const step = !st.repo ? "setup" : !st.token || !st.recipient ? "token" : st.secret && !st.credId ? "device" : "send";
   for (const s of ["setup", "token", "device", "send"]) $(`s-${s}`).hidden = s !== step;
-  if (step === "send") loadMuse(); else $("s-pending").hidden = true;
   $("reset").hidden = !st.repo;
   if (step === "token") {
     const [owner, name] = st.repo.split("/");

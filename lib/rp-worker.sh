@@ -6,6 +6,7 @@
 #   1) 비공개 우편함 레포를 읽기 전용으로 fetch 합니다. (파일을 풀지도, 실행하지도 않습니다)
 #   2) 새로 등록하려는 휴대폰이 있으면 페어링 비밀값으로 확인하고 등록합니다.
 #   3) queue/<작업ID>/ 마다 패스키 서명을 검증하고, age 로 복호화하고, 형식을 확인한 뒤 인쇄합니다.
+#   4) AI 비서 자동 인쇄(AI_PRINT=1)를 켰다면 ai/ 폴더에 새로 들어온 파일을 인쇄합니다.
 #
 # 이 스크립트는 레포가 아니라 설치 폴더(~/Library/Application Support/remote-print)에서 실행됩니다.
 # 우편함 레포에 무엇이 올라오든 여기서 실행되는 코드는 바뀌지 않습니다.
@@ -32,7 +33,7 @@ log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG"; }
 # ---------------------------------------------------------------------------
 # 설정: KEY=VALUE 만 읽습니다. 셸 코드로 실행(source)하지 않습니다.
 # ---------------------------------------------------------------------------
-PRINTER="" LP_OPTIONS="" RP_ID="" ORIGIN="" MAX_BYTES=20000000 MAX_PER_HOUR=20 MAX_AGE_DAYS=7 DRY_RUN_DIR=""
+PRINTER="" LP_OPTIONS="" RP_ID="" ORIGIN="" MAX_BYTES=20000000 MAX_PER_HOUR=20 MAX_AGE_DAYS=7 DRY_RUN_DIR="" AI_PRINT=0
 if [ -f "$APP/config" ]; then
   while IFS='=' read -r k v || [ -n "$k" ]; do
     case "$k" in
@@ -44,6 +45,7 @@ if [ -f "$APP/config" ]; then
       MAX_PER_HOUR) case "$v" in ''|*[!0-9]*) ;; *) MAX_PER_HOUR="$v" ;; esac ;;
       MAX_AGE_DAYS) case "$v" in ''|*[!0-9]*) ;; *) MAX_AGE_DAYS="$v" ;; esac ;;
       DRY_RUN_DIR) DRY_RUN_DIR="$v" ;;  # 테스트용: 인쇄 대신 이 폴더로 복사
+      AI_PRINT) [ "$v" = 1 ] && AI_PRINT=1 ;;
     esac
   done <"$APP/config"
 fi
@@ -213,12 +215,17 @@ if [ -n "$LP_OPTIONS" ]; then
   lp_args+=(${extra[@]+"${extra[@]}"})
 fi
 
-# 복호화 → 형식 확인 → 인쇄. 0=인쇄함, 1=거부(기록함), 2=인쇄 실패(다음 주기에 다시)
+# 복호화 → 인쇄. 0=인쇄함, 1=거부(기록함), 2=인쇄 실패(다음 주기에 다시)
 print_doc() { # $1=job $2=dir (doc.age 있음)
-  local job="$1" d="$2" kind ok
-  if ! age -d -i "$APP/identity.txt" -o "$d/doc" "$d/doc.age" 2>>"$LOG"; then
-    record "$job" rejected; log "REJECT $job: 복호화 실패"; return 1
+  if ! age -d -i "$APP/identity.txt" -o "$2/doc" "$2/doc.age" 2>>"$LOG"; then
+    record "$1" rejected; log "REJECT $1: 복호화 실패"; return 1
   fi
+  print_plain "$1" "$2"
+}
+
+# 형식 확인 → 인쇄. 반환값은 print_doc 과 같음
+print_plain() { # $1=job $2=dir (doc 있음)
+  local job="$1" d="$2" kind ok
   kind="$(detect_type "$d/doc")"
   if [ -z "$kind" ]; then
     record "$job" rejected; log "REJECT $job: 지원하지 않는 형식 (PDF/PNG/JPEG/텍스트만)"; return 1
@@ -272,66 +279,37 @@ git --git-dir="$MIRROR" ls-tree --name-only "$REF" queue/ 2>/dev/null | while re
 done
 
 # ---------------------------------------------------------------------------
-# 5) AI 비서 자동 인쇄 (./install.sh --muse)
-#    muse.txt                 AI 비서 서버의 비밀 주소 (https://.../p/<비밀값>)
-#    muse-allow/meta.json     {"v":1,"job":"muse-allow","created","sha256":<muse.txt 해시>,...}
-#    muse-allow/assert.json   휴대폰 Face ID 서명 (처음 켤 때 한 번)
-#    서명이 지금의 muse.txt 를 가리킬 때만, 맥북이 그 서버에서 요청을 직접 가져와 인쇄합니다.
-#    휴대폰에서 끄면(muse-allow 삭제) 바로 멈춥니다. 주소를 바꾸면 다시 켜야 합니다.
+# 5) AI 비서 자동 인쇄 (AI_PRINT=1, install.sh 에서 켬)
+#    AI 비서가 GitHub 커넥터로 우편함의 ai/ 폴더에 올린 파일을 인쇄합니다.
+#    글(.txt/.md 등 UTF-8 텍스트)은 PDF 로 바꿔 인쇄, PDF/PNG/JPEG 는 그대로.
+#    같은 내용(같은 git blob)은 한 번만 인쇄합니다. 켜기 전부터 있던 파일은 install.sh 가 건너뜀으로 기록합니다.
 # ---------------------------------------------------------------------------
-ALLOW_STATE="$APP/state/muse_allow"
-muse_poll() {
-  local d="$WORK/muse-allow" base sha reason since i job m doc_sha size
-  mkdir -p "$d"
-  if ! blob muse.txt >"$d/doc.age" || ! blob muse-allow/meta.json >"$d/meta.json" \
-     || ! blob muse-allow/assert.json >"$d/assert.json"; then
-    [ -f "$ALLOW_STATE" ] && { rm -f "$ALLOW_STATE"; log "OK AI 자동 인쇄를 껐습니다"; }
-    return 0
-  fi
-  if [ "$(json_get "$d/meta.json" sha256)" != "$(sha256_hex "$d/doc.age")" ]; then  # 서버 주소가 바뀜
-    [ -f "$ALLOW_STATE" ] && { rm -f "$ALLOW_STATE"; log "WARN AI 비서 서버 주소가 바뀌어 자동 인쇄를 멈췄습니다. 휴대폰에서 다시 켜세요."; }
-    return 0
-  fi
-  sha="$(sha256_hex "$d/meta.json")"
-  if [ "$(cat "$ALLOW_STATE" 2>/dev/null)" != "$sha" ]; then
-    if ! reason="$(verify_job muse-allow "$d")"; then
-      rm -f "$ALLOW_STATE"; log "REJECT AI 자동 인쇄 승인: $reason"; return 0
-    fi
-    echo "$sha" >"$ALLOW_STATE"; log "OK AI 자동 인쇄를 켰습니다 (휴대폰 Face ID 승인)"
-  fi
-  since=$(( $(json_get "$d/meta.json" created) - 600000 ))  # 켜기 10분 전 요청까지 (보내 놓고 켜는 경우)
-  base="$(tr -d '\r\n' <"$d/doc.age")"
-  case "$base" in
-    https://*/p/*) ;;
-    http://127.0.0.1:*/p/*) [ -n "$DRY_RUN_DIR" ] || return 0 ;;   # 자체 검사용
-    *) log "WARN muse.txt 형식"; return 0 ;;
-  esac
-
-  curl -fsS --max-time 20 "$base/list" -o "$WORK/muse-list.json" 2>>"$LOG" || { log "WARN AI 비서 서버에 연결하지 못함"; return 0; }
-  for i in $(seq 0 49); do
-    job="$(plutil -extract "$i.job" raw -o - "$WORK/muse-list.json" 2>/dev/null)" || break
-    valid_id "$job" || continue
+ai_print() {
+  [ "$AI_PRINT" = 1 ] || return 0
+  local mode type obj path job d
+  git --git-dir="$MIRROR" -c core.quotepath=false ls-tree -r "$REF" -- ai/ 2>/dev/null \
+  | while read -r mode type obj path; do
+    [ "$type" = blob ] || continue
+    case "${path##*/}" in .*) continue ;; esac
+    job="ai-$(printf '%s' "$obj" | cut -c1-16)"
     grep -q "^$job " "$LEDGER" && continue
     if [ "$(printed_last_hour)" -ge "$MAX_PER_HOUR" ]; then
       log "WARN 시간당 인쇄 한도(${MAX_PER_HOUR}건)에 도달했습니다. 다음 주기에 이어서 합니다."; break
     fi
-    m="$WORK/m-$job"; mkdir -p "$m"
-    plutil -extract "$i.meta" raw -o - "$WORK/muse-list.json" >"$m/meta.json" 2>/dev/null || continue
-    [ "$(json_get "$m/meta.json" job)" = "$job" ] || continue
-    case "$(json_get "$m/meta.json" created)" in ''|*[!0-9]*) continue ;; esac
-    [ "$(json_get "$m/meta.json" created)" -ge "$since" ] || continue   # 그보다 오래된 요청은 인쇄하지 않음
-    doc_sha="$(json_get "$m/meta.json" sha256)"
-    curl -fsS --max-time 60 --max-filesize "$MAX_BYTES" "$base/doc/$job" -o "$m/doc.age" 2>>"$LOG" || continue
-    size="$(wc -c <"$m/doc.age" | tr -d ' ')"
-    if [ "$size" -gt "$MAX_BYTES" ] || [ "$(sha256_hex "$m/doc.age")" != "$doc_sha" ]; then
-      record "$job" rejected; log "REJECT $job: AI 요청 문서 확인 실패"
-    else
-      print_doc "$job" "$m" && log "  ↳ AI 비서 요청: $(json_get "$m/meta.json" title)" || true
+    d="$WORK/$job"; mkdir -p "$d"
+    git --git-dir="$MIRROR" cat-file blob "$obj" >"$d/doc" 2>/dev/null || { rm -rf "$d"; continue; }
+    if [ "$(wc -c <"$d/doc" | tr -d ' ')" -gt "$MAX_BYTES" ]; then
+      record "$job" rejected; log "REJECT $job ($path): 크기 제한 초과"; rm -rf "$d"; continue
     fi
-    grep -q "^$job " "$LEDGER" && curl -fsS --max-time 20 -X DELETE "$base/job/$job" >/dev/null 2>&1 || true
-    rm -rf "$m"
+    if [ -z "$(detect_type "$d/doc")" ]; then  # 매직 바이트가 없으면 글로 보고 텍스트 인쇄 (NUL 이 있으면 형식 거부로 남김)
+      if [ "$(tr -d '\000' <"$d/doc" | wc -c)" = "$(wc -c <"$d/doc")" ]; then
+        { printf 'RPTXT1\n'; cat "$d/doc"; } >"$d/doc.tmp" && mv "$d/doc.tmp" "$d/doc"
+      fi
+    fi
+    print_plain "$job" "$d" && log "  ↳ AI 비서 파일: $path" || true
+    rm -rf "$d"
   done
 }
-muse_poll
+ai_print
 
 exit 0

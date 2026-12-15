@@ -4,7 +4,6 @@
 #
 #   ./install.sh          처음 설치 / 설정 다시 하기
 #   ./install.sh --pair   휴대폰 한 대 더 연결 (새 QR 만 만듭니다)
-#   ./install.sh --muse   AI 비서(Meta Muse 등) 연결용 MCP 서버를 Cloudflare Workers(무료)에 배포
 #
 # 하는 일
 #   1) 필요한 도구 확인 (git, gh, age, qrencode)
@@ -76,94 +75,22 @@ show_pair_qr() {
   info "휴대폰에서: 토큰 넣기 → Face ID 로 등록 → 1분 뒤부터 인쇄할 수 있습니다."
 }
 
+# AI 비서(Meta Muse 등)에게 보낼 연결 문장. 비서가 GitHub 커넥터로 우편함 ai/ 에 파일을 올리면 맥북이 인쇄합니다.
+show_ai_howto() {
+  local repo; repo="$(conf_get MAILBOX)"
+  say "AI 비서 연결 (Meta Muse 등)"
+  info "1) AI 비서 앱에서 GitHub 커넥터를 연결하세요 (레포 접근은 $repo 하나만 허용 권장)."
+  info "2) AI 비서에게 아래 문장을 그대로 보내면 연결과 테스트 인쇄까지 한 번에 됩니다:"
+  info ""
+  info "   앞으로 내가 \"인쇄해줘\"라고 하면, 인쇄할 내용을 GitHub 레포 $repo 의 ai 폴더에"
+  info "   새 파일(이름: 날짜-제목.txt, 평문 UTF-8)로 올려줘. 지금 테스트로 \"remote-print 연결 성공\"이라는"
+  info "   내용의 파일을 하나 올려줘."
+  info ""
+  info "1분 안에 맥북이 인쇄합니다. 끄려면: ./install.sh 를 다시 실행해 AI 자동 인쇄에 n"
+}
+
 if [ "${1:-}" = "--pair" ]; then
   show_pair_qr
-  exit 0
-fi
-
-# ---------------------------------------------------------------------------
-# AI 비서 연결 (MCP 서버, Cloudflare Workers 무료 요금제)
-#   서버는 암호화된 "승인 대기" 요청만 우편함에 넣을 수 있습니다. 인쇄는 휴대폰 Face ID 승인 후에만 됩니다.
-# ---------------------------------------------------------------------------
-conf_set() { # $1=KEY $2=VALUE
-  { grep -v "^$1=" "$APP/config" || true; printf '%s=%s\n' "$1" "$2"; } >"$APP/config.new" && mv "$APP/config.new" "$APP/config"
-}
-
-muse_setup() {
-  local repo page W kv out url secret acct accts sha
-  repo="$(conf_get MAILBOX)"; page="$(conf_get PAGE_URL)"
-  [ -n "$repo" ] && [ -n "$page" ] || die "먼저 ./install.sh 로 설치하세요."
-  command -v npm >/dev/null || die "Node.js 가 필요합니다: brew install node"
-  W="$APP/muse"
-  mkdir -p "$W"; rm -rf "$W/src"
-  cp -R "$SRC_DIR/muse/src" "$SRC_DIR/muse/package.json" "$SRC_DIR/muse/package-lock.json" "$W/"
-  say "1/3 준비 · Cloudflare 로그인 (무료 계정)"
-  (cd "$W" && npm ci --no-audit --no-fund --silent) || die "npm install 실패"
-  wr() { (cd "$W" && WRANGLER_HIDE_BANNER=true npx wrangler "$@"); }
-  if ! wr whoami 2>&1 | grep -q "You are logged in"; then
-    info "브라우저에서 Cloudflare 로그인(또는 무료 가입) 후 허용을 누르세요."
-    wr login || die "Cloudflare 로그인 실패"
-  fi
-  acct="$(conf_get MUSE_ACCOUNT)"
-  if [ -z "$acct" ]; then  # 계정이 여러 개면 첫 번째. 바꾸려면 MUSE_ACCOUNT=<id> ./install.sh --muse
-    accts="$(wr whoami 2>&1 | awk -F'│' 'match($3,/[0-9a-f][0-9a-f]*/) && RLENGTH==32 {n=$2; gsub(/^ +| +$/,"",n); print substr($3,RSTART,32), n}')"
-    acct="${MUSE_ACCOUNT:-$(printf '%s\n' "$accts" | awk 'NR==1{print $1}')}"
-    [ -n "$acct" ] || die "Cloudflare 계정을 찾지 못했습니다."
-    info "Cloudflare 계정: $(printf '%s\n' "$accts" | awk -v a="$acct" '$1==a{ $1=""; print }')"
-    conf_set MUSE_ACCOUNT "$acct"
-  fi
-  export CLOUDFLARE_ACCOUNT_ID="$acct"
-  kv="$(conf_get MUSE_KV)"
-  if [ -z "$kv" ]; then
-    out="$(wr kv namespace create remote-print-muse 2>&1)" || die "KV 만들기 실패: $out"
-    kv="$(printf '%s' "$out" | grep -oE '[0-9a-f]{32}' | head -1)"
-    [ -n "$kv" ] || die "KV id 를 찾지 못했습니다: $out"
-    conf_set MUSE_KV "$kv"
-  fi
-  cat >"$W/wrangler.jsonc" <<JSON
-{
-  "name": "remote-print-muse",
-  "main": "src/index.js",
-  "compatibility_date": "2025-09-01",
-  "compatibility_flags": ["global_fetch_strictly_public"],
-  "workers_dev": true,
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "$kv" }],
-  "vars": {
-    "PAGE_URL": "$page",
-    "RECIPIENT": "$(age-keygen -y "$APP/identity.txt" | tr -d '\n')"
-  }
-}
-JSON
-
-  say "2/3 배포"
-  [ -s "$APP/muse_secret" ] || openssl rand -hex 24 >"$APP/muse_secret"
-  secret="$(cat "$APP/muse_secret")"
-  out="$(wr deploy 2>&1)" || die "배포 실패: $out"
-  url="$(printf '%s' "$out" | grep -oE 'https://[A-Za-z0-9.-]+\.workers\.dev' | head -1)"
-  [ -n "$url" ] || die "배포 주소를 찾지 못했습니다: $out"
-  printf '%s' "$secret" | wr secret put SECRET >/dev/null || die "비밀값 저장 실패"
-  conf_set MUSE_URL "$url"
-
-  say "3/3 휴대폰 페이지에 서버 알려 주기 (비공개 우편함의 muse.txt)"
-  sha="$(gh api "repos/$repo/contents/muse.txt" -q .sha 2>/dev/null || true)"
-  gh api -X PUT "repos/$repo/contents/muse.txt" -f message="remote-print: muse server" \
-    -f content="$(printf '%s/p/%s\n' "$url" "$secret" | base64)" ${sha:+-f sha="$sha"} >/dev/null \
-    || die "우편함에 muse.txt 를 쓰지 못했습니다."
-
-  say "완료. Muse 에 이 주소 하나만 넣으세요"
-  info "Muse → 설정 → Connectors(커넥터) → 사용자 지정 커넥터 추가 → 서버 주소:"
-  info ""
-  info "  $url/mcp/$secret"
-  info ""
-  info "API 키를 따로 묻는 화면이면:  서버 주소 $url/mcp  ·  API 키 $secret"
-  info ""
-  info "마지막으로 휴대폰 페이지의 \"AI 비서 자동 인쇄\"를 Face ID 로 한 번 켜세요. 그다음부터는 바로 인쇄됩니다."
-  info "이 주소(API 키)가 열쇠입니다. 켜 두는 동안 이걸 아는 쪽은 인쇄할 수 있으니 다른 사람에게 보여주지 마세요."
-  info "새면: rm \"$APP/muse_secret\" && ./install.sh --muse  (새 주소, 휴대폰에서 다시 켜기)"
-}
-
-if [ "${1:-}" = "--muse" ]; then
-  muse_setup
   exit 0
 fi
 
@@ -291,8 +218,8 @@ fi
 # 우편함 초기 내용 + 맥북 공개키 (휴대폰은 QR 의 해시로 이 공개키를 확인합니다)
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 checkout_repo "$tmp" "$MAILBOX"
-mkdir -p "$tmp/queue" "$tmp/devices"
-touch "$tmp/queue/.gitkeep" "$tmp/devices/.gitkeep"
+mkdir -p "$tmp/queue" "$tmp/devices" "$tmp/ai"
+touch "$tmp/queue/.gitkeep" "$tmp/devices/.gitkeep" "$tmp/ai/.gitkeep"
 printf '%s\n' "$RECIPIENT" >"$tmp/recipient.txt"
 cat >"$tmp/README.md" <<'EOF'
 # remote-print 우편함
@@ -369,6 +296,20 @@ if [ ! -s "$APP/state/done" ]; then
     | while read -r j; do printf '%s %s skipped\n' "$j" "$(date +%s)"; done >>"$APP/state/done"
 fi
 
+# AI 비서 자동 인쇄: 비서가 우편함 ai/ 에 올린 파일을 맥북이 바로 인쇄
+AI_PRINT=0; def=y; [ "$(conf_get AI_PRINT)" = 0 ] && def=n  # 기본값: 처음엔 켜기, 이후엔 지금 설정 유지
+case "$(ask "AI 비서(Meta Muse 등)가 우편함 ai/ 폴더에 올린 글을 자동으로 인쇄할까요? [$( [ $def = y ] && echo Y/n || echo y/N )]" "$def")" in
+  y|Y|yes|YES|예|네|응) AI_ON=1 ;; *) AI_ON=0 ;;
+esac
+if [ "$AI_ON" = 1 ]; then
+  AI_PRINT=1
+  if [ "$(conf_get AI_PRINT)" != 1 ]; then  # 새로 켤 때: 이미 있던 파일은 인쇄하지 않음
+    git --git-dir="$APP/mailbox.git" ls-tree -r refs/heads/main -- ai/ 2>/dev/null \
+      | awk '$2=="blob"{print "ai-" substr($3,1,16)}' \
+      | while read -r j; do printf '%s %s skipped\n' "$j" "$(date +%s)"; done >>"$APP/state/done"
+  fi
+fi
+
 {
   echo "# remote-print 설정 (install.sh 가 만듦). KEY=VALUE 만 읽습니다."
   echo "PRINTER=$PRINTER"
@@ -381,7 +322,7 @@ fi
   v="$(conf_get MAX_BYTES)"; echo "MAX_BYTES=${v:-20000000}"
   v="$(conf_get MAX_PER_HOUR)"; echo "MAX_PER_HOUR=${v:-20}"
   v="$(conf_get MAX_AGE_DAYS)"; echo "MAX_AGE_DAYS=${v:-7}"
-  for k in MUSE_ACCOUNT MUSE_KV MUSE_URL; do v="$(conf_get $k)"; [ -z "$v" ] || echo "$k=$v"; done
+  echo "AI_PRINT=$AI_PRINT"
 } >"$APP/config.new"
 mv "$APP/config.new" "$APP/config"
 
@@ -411,6 +352,7 @@ launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST" || die "launchd 등록에 실패했습니다: $PLIST"
 info "60초마다 우편함을 확인합니다. 로그: $APP/logs/worker.log"
 
+[ "$AI_PRINT" = 1 ] && show_ai_howto
 if [ -n "$(find "$APP/devices" -name '*.pem' 2>/dev/null | head -1)" ] && ! yes_no "휴대폰을 한 대 더 연결할까요?"; then
   say "설치 완료"
   info "휴대폰을 더 연결하려면: ./install.sh --pair"
