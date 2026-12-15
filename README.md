@@ -71,11 +71,11 @@ iPhone 사진(HEIC)은 휴대폰에서 JPEG 로 바꿔 보냅니다. 20MB 까지
 서버도, 다른 계정도 필요 없습니다. AI 비서가 **GitHub 커넥터**로 우편함의 `ai/` 폴더에 파일을 올리면 맥북이 1분 안에 인쇄합니다.
 
 1. `./install.sh` 에서 "AI 비서 자동 인쇄" 질문에 `Y` (이미 설치했다면 다시 실행해서 `Y`).
-2. AI 비서 앱에서 GitHub 커넥터를 연결하고, 레포 접근에 `print-mailbox` 를 꼭 넣습니다(이 레포 하나만 권장).
-   비공개 레포라 권한이 없으면 비서가 "레포가 없다"며 새로 만들려고 합니다. 만들게 하지 말고 https://github.com/settings/installations 에서 그 앱의 Configure → Repository access 에 `print-mailbox` 를 추가하세요. 새로 만든 레포는 맥북이 보지 않습니다.
-3. 설치가 끝날 때 나오는 문장을 AI 비서에게 그대로 보냅니다. 연결과 테스트 인쇄가 한 번에 됩니다.
+2. AI 비서에 GitHub 커넥터를 연결하고, 이 한 문장을 보냅니다.
 
-   > 앞으로 내가 "인쇄해줘"라고 하면, 인쇄할 내용을 GitHub 레포 `<내 아이디>/print-mailbox` 의 ai 폴더에 새 파일(이름: 날짜-제목.txt, 평문 UTF-8)로 올려줘. 레포가 안 보이면 새로 만들지 말고 권한이 없다고 알려줘. 지금 테스트로 "remote-print 연결 성공"이라는 내용의 파일을 하나 올려줘.
+   > https://github.com/jerrymakescheese/remote-print/blob/main/AI-SETUP.md 읽고 remote-print 연동해줘
+
+   비서가 [AI-SETUP.md](AI-SETUP.md) 를 읽고 우편함 확인, 권한 안내(필요할 때), 인쇄 규칙 기억, 테스트 인쇄까지 한 번에 합니다.
 
 - 글(`.txt`, `.md` 등 UTF-8 텍스트)은 맥북이 PDF 로 바꿔 인쇄합니다. PDF·PNG·JPEG 파일도 됩니다.
 - 같은 내용은 한 번만 인쇄합니다. 켜기 전부터 있던 파일은 인쇄하지 않습니다.
