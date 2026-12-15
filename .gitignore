@@ -1,0 +1,9 @@
+# 로컬 설정 (프린터 이름, 자동 푸시 여부)
+config.env
+
+# 실행 로그
+logs/*.log
+logs/.print-worker.lock/
+
+# macOS
+.DS_Store
