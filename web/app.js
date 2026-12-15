@@ -55,9 +55,9 @@ function readSetupFromHash() {
 }
 
 // ---------- 1) token check + fetch the Mac public key ----------
+const fileText = (f) => new TextDecoder().decode(Uint8Array.from(atob(f.content.replace(/\n/g, "")), (c) => c.charCodeAt(0)));
 async function loadRecipient() {
-  const f = await gh("contents/recipient.txt");
-  const recipient = new TextDecoder().decode(Uint8Array.from(atob(f.content.replace(/\n/g, "")), (c) => c.charCodeAt(0))).trim();
+  const recipient = fileText(await gh("contents/recipient.txt")).trim();
   // The key from the repo must match the hash in the QR shown on the Mac (protects against a swapped key).
   if (hex(await sha256(enc.encode(recipient))) !== st.rh) throw new Error("맥북 공개키가 QR 과 다릅니다. 우편함이 바뀌었을 수 있습니다.");
   st.recipient = recipient; save(st);
@@ -179,8 +179,12 @@ async function init() {
   if (st.token && !st.recipient) await loadRecipient().catch(() => {});
   // A setup link that was already used (its devices/<pair>.json exists): this phone is registered, skip pairing.
   if (st.token && st.pair) {
-    const used = await gh(`contents/devices/${st.pair}.json`).then(() => true, () => false);
-    if (used) { delete st.pair; delete st.secret; save(st); }
+    const used = await gh(`contents/devices/${st.pair}.json`).then((f) => JSON.parse(fileText(f)), () => null);
+    if (used) {
+      // This link registered this phone already: use the passkey it registered (not a later, unregistered one).
+      if (!st.credId && /^[A-Za-z0-9_-]+$/.test(used.credId || "")) st.credId = used.credId;
+      delete st.pair; delete st.secret; save(st);
+    }
   }
   render();
 }
