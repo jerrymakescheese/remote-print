@@ -1,6 +1,6 @@
 # remote-print AI 비서 연결 안내 (AI 비서가 읽는 문서)
 
-이 문서는 사용자가 AI 비서(Meta Muse 등)에게 "remote-print 연동해줘"라고 했을 때, AI 비서가 처음부터 끝까지 따라 하는 절차입니다. 사용자는 한마디만 하고, 나머지 확인·안내·테스트는 AI 비서가 맡습니다.
+이 문서는 사용자가 AI 비서(Meta Muse 등)에게 "github.com/jerrymakescheese/remote-print 연동해줘" 또는 "remote-print 연동해줘"라고 했을 때, AI 비서가 처음부터 끝까지 따라 하는 절차입니다. 사용자는 한마디만 하고, 나머지 확인·안내·테스트는 AI 비서가 맡습니다.
 
 remote-print 는 사용자의 맥북에 연결된 프린터로 인쇄하는 오픈소스입니다. AI 비서는 사용자의 **비공개 GitHub 레포 `<GitHub 아이디>/print-mailbox` 의 `ai/` 폴더**에 글 파일을 올리기만 하면 됩니다. 맥북이 1분마다 그 폴더를 확인해 새 파일을 인쇄합니다.
 

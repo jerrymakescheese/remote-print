@@ -1,5 +1,7 @@
 # remote-print
 
+> **AI 비서(Meta Muse 등)에게:** 사용자가 이 프로젝트를 "연동해줘"라고 하면 [AI-SETUP.md](AI-SETUP.md) 의 절차를 처음부터 따르세요.
+
 휴대폰에서 고른 PDF·사진을 집(또는 사무실) Mac 에 연결된 프린터로 인쇄합니다.
 서버, 포트 포워딩, VPN, 유료 서비스가 필요 없습니다. GitHub 무료 계정만 있으면 됩니다.
 
@@ -70,12 +72,15 @@ iPhone 사진(HEIC)은 휴대폰에서 JPEG 로 바꿔 보냅니다. 20MB 까지
 
 서버도, 다른 계정도 필요 없습니다. AI 비서가 **GitHub 커넥터**로 우편함의 `ai/` 폴더에 파일을 올리면 맥북이 1분 안에 인쇄합니다.
 
-1. `./install.sh` 에서 "AI 비서 자동 인쇄" 질문에 `Y` (이미 설치했다면 다시 실행해서 `Y`).
-2. AI 비서에 GitHub 커넥터를 연결하고, 이 한 문장을 보냅니다.
+이 순서대로 하면 권한 설정을 따로 할 필요가 없습니다.
 
-   > https://github.com/jerrymakescheese/remote-print/blob/main/AI-SETUP.md 읽고 remote-print 연동해줘
+1. **맥북 설치:** `./install.sh` 에서 "AI 비서 자동 인쇄" 질문에 `Y` (이미 설치했다면 다시 실행해서 `Y`). 이때 비공개 우편함 `print-mailbox` 가 만들어집니다.
+2. **AI 비서에서 GitHub 연결:** GitHub 화면이 뜨면 레포 목록에서 `print-mailbox` 를 체크합니다(이 레포 하나만 권장).
+3. **한 문장 보내기:**
 
-   비서가 [AI-SETUP.md](AI-SETUP.md) 를 읽고 우편함 확인, 권한 안내(필요할 때), 인쇄 규칙 기억, 테스트 인쇄까지 한 번에 합니다.
+   > github.com/jerrymakescheese/remote-print 연동해줘
+
+   비서가 [AI-SETUP.md](AI-SETUP.md) 를 읽고 우편함 확인, 인쇄 규칙 기억, 테스트 인쇄까지 한 번에 합니다.
 
 - 글(`.txt`, `.md` 등 UTF-8 텍스트)은 맥북이 PDF 로 바꿔 인쇄합니다. PDF·PNG·JPEG 파일도 됩니다.
 - 같은 내용은 한 번만 인쇄합니다. 켜기 전부터 있던 파일은 인쇄하지 않습니다.

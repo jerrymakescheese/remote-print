@@ -78,9 +78,10 @@ show_pair_qr() {
 # AI 비서(Meta Muse 등)에게 보낼 연결 문장. 비서가 GitHub 커넥터로 우편함 ai/ 에 파일을 올리면 맥북이 인쇄합니다.
 show_ai_howto() {
   say "AI 비서 연결 (Meta Muse 등)"
-  info "AI 비서에 GitHub 커넥터를 연결하고, 아래 한 문장을 보내세요. 확인·권한 안내·테스트 인쇄까지 비서가 알아서 합니다:"
+  info "1) AI 비서 앱에서 GitHub 커넥터를 연결하세요. GitHub 화면의 레포 목록에서 print-mailbox 를 꼭 체크하세요."
+  info "2) AI 비서에게 이 한 문장을 보내세요. 확인과 테스트 인쇄까지 비서가 알아서 합니다:"
   info ""
-  info "   https://github.com/jerrymakescheese/remote-print/blob/main/AI-SETUP.md 읽고 remote-print 연동해줘"
+  info "   github.com/jerrymakescheese/remote-print 연동해줘"
   info ""
   info "끄려면: ./install.sh 를 다시 실행해 AI 자동 인쇄에 n"
 }
